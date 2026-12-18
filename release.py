@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -30,7 +31,7 @@ ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "dist"
 API = "https://api.github.com"
 UPLOAD = "https://uploads.github.com"
-DEFAULT_REPO = "1772631792/Monitor"
+DEFAULT_REPO = "1772631792/NekoScope"
 DEFAULT_PROXY = "http://127.0.0.1:7897"
 TOKEN_ENV = ("GH_TOKEN", "GITHUB_TOKEN", "NEKOSCOPE_TOKEN")
 
@@ -121,7 +122,7 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-def collect_assets(version: str) -> list[Path]:
+def collect_assets(version: str, *, write_sums: bool = True) -> list[Path]:
     exe = DIST / "NekoScope.exe"
     bundle = DIST / f"NekoScope_v{version}_win64_onedir.zip"
     missing = [str(path) for path in (exe, bundle) if not path.exists()]
@@ -131,26 +132,49 @@ def collect_assets(version: str) -> list[Path]:
         )
     sums = DIST / "SHA256SUMS.txt"
     lines = [f"{sha256_of(path)}  {path.name}" for path in (exe, bundle)]
-    sums.write_text("\n".join(lines) + "\n", encoding="ascii")
+    content = "\n".join(lines) + "\n"
+    if write_sums:
+        sums.write_text(content, encoding="ascii")
+    elif not sums.exists() or sums.read_text(encoding="ascii") != content:
+        print("提示：dry-run 未更新 SHA256SUMS.txt（校验值与当前产物不一致）。")
     return [exe, bundle, sums]
 
 
-def release_body(version: str, assets: list[Path]) -> str:
+def _changelog_section(version: str) -> str:
+    """从 CHANGELOG.md 读取 v{version} 对应段落，找不到时返回空串。"""
+
+    path = ROOT / "CHANGELOG.md"
+    if not path.exists():
+        return ""
+    text = path.read_text(encoding="utf-8")
+    # 支持 ## v0.3.6 / ## [v0.3.6] / ## 0.3.6 等写法
+    pattern = re.compile(
+        rf"^##\s+\[?v?{re.escape(version)}\]?[^\n]*\n(.*?)(?=^##\s|\Z)",
+        re.MULTILINE | re.DOTALL,
+    )
+    match = pattern.search(text)
+    return match.group(1).strip() if match else ""
+
+
+def release_body(version: str, assets: list[Path], notes_file: str | None = None) -> str:
     rows = "\n".join(
         f"| `{path.name}` | {path.stat().st_size / (1024 * 1024):.1f} MB |"
         for path in assets
         if path.suffix != ".txt"
     )
-    return f"""**NekoScope v{version}** — 猫耳报文监视器：帧级时序、发送频率、请求 / 响应配对与异常定位。
+    if notes_file:
+        notes = Path(notes_file).read_text(encoding="utf-8").strip()
+    else:
+        notes = _changelog_section(version)
+    if not notes:
+        notes = (
+            "帧级时序、发送频率、请求 / 响应配对与异常定位；"
+            f"详细变更见仓库 CHANGELOG.md（v{version}）。"
+        )
+    return f"""**NekoScope v{version}** — 猫耳报文监视器。
 
 ### 本次更新
-- 交互：移除与「导入 CSV」重复的「CSV 离线」数据源入口，导入后继续离线查看与编辑标记
-- CAN / SLCAN：`t/T/r/R/d/D` 行分帧，标准 / 扩展帧、远程帧与 CAN FD，按 CAN ID 统计周期
-- 模拟模式按协议生成 Modbus / CompoWay/F / FINS / CAN 流量，含异常响应、校验错与断帧
-- CompoWay/F 请求响应识别与 BCC / 结束码；FINS/TCP 节点握手、DM 读写与请求配对
-- 周期面板分组定位、地址筛选、最近一帧预览；CSV 保留人工标记与分组
-- 稳定性：CSV 导入 64 MB / 30000 帧上限、`crash.log`、回显表与分帧缓冲上限
-- 猫耳图标、空格暂停、可配置快捷键、双主题与报文表 / HEX 字号调整
+{notes}
 
 ### 下载
 | 文件 | 大小 |
@@ -256,6 +280,7 @@ def uploaded_names(
 def main() -> None:
     parser = argparse.ArgumentParser(description="发布 NekoScope GitHub Release")
     parser.add_argument("--tag", help="Release tag，默认 v{版本}")
+    parser.add_argument("--notes-file", help="从指定文件读取发版说明，默认读 CHANGELOG.md")
     parser.add_argument("--repo", default=os.environ.get("NEKOSCOPE_REPO", DEFAULT_REPO))
     parser.add_argument("--proxy", default=os.environ.get("HTTPS_PROXY") or DEFAULT_PROXY)
     parser.add_argument("--no-proxy", action="store_true")
@@ -270,7 +295,7 @@ def main() -> None:
     title = f"NekoScope v{version}"
     proxy = None if args.no_proxy else args.proxy
     token, token_source = find_token()
-    assets = collect_assets(version)
+    assets = collect_assets(version, write_sums=not args.dry_run)
 
     print(f"仓库：{args.repo}")
     print(f"版本：{version}（tag {tag}）")
@@ -289,7 +314,9 @@ def main() -> None:
         print("dry-run：未创建 Release，也未上传附件。")
         return
 
-    release = ensure_release(opener, args.repo, tag, title, release_body(version, assets), token)
+    release = ensure_release(
+        opener, args.repo, tag, title, release_body(version, assets, args.notes_file), token
+    )
     release_id = int(release["id"])
     print(f"Release #{release_id} · {release.get('html_url')}")
 

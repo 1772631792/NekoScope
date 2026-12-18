@@ -121,6 +121,18 @@ class PeriodPanel(QFrame):
         self.frame_preview.setText("选中分组可看最近一帧；双击定位报文")
         self.address_changed.emit(None)
 
+    def refresh_theme_colors(self) -> None:
+        """主题切换后重刷单元格前景色（这些颜色是写进 item 的，不随 QSS 变）。"""
+
+        for row in range(self.table.rowCount()):
+            for column in (2, 3, 4, 5):
+                item = self.table.item(row, column)
+                if item is not None and item.text() == "—":
+                    item.setForeground(QColor(Theme.status_color("OK")))
+            regular = self.table.item(row, 6)
+            if regular is not None:
+                self._paint_regular(regular, regular.text() == "规律")
+
     # ---------------------------------------------------------- 内部
     def _remember_selection(self) -> None:
         row = self.table.currentRow()

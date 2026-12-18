@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import time
-
 import serial
+from PySide6.QtCore import QObject, Signal
 from serial.tools import list_ports
 
 from .transport import BaseTransport
@@ -19,7 +18,20 @@ _PARITY = {
 _STOPBITS = {1: serial.STOPBITS_ONE, 1.5: serial.STOPBITS_ONE_POINT_FIVE, 2: serial.STOPBITS_TWO}
 _BYTESIZE = {8: serial.EIGHTBITS, 7: serial.SEVENBITS, 6: serial.SIXBITS, 5: serial.FIVEBITS}
 
-_READ_BATCH = 256 * 1024
+_READ_BATCH = 16 * 1024
+
+
+class PortScanner(QObject):
+    """后台枚举串口，避免 comports() 阻塞 GUI 线程。"""
+
+    finished = Signal(object)
+
+    def scan(self) -> None:
+        try:
+            ports = list_ports_sorted()
+        except Exception:
+            ports = []
+        self.finished.emit(ports)
 
 
 def list_ports_sorted() -> list:
@@ -71,20 +83,25 @@ class SerialTransport(BaseTransport):
         finally:
             self._mutex.unlock()
 
-    def stop(self) -> None:
+    def stop(self) -> bool:
         self._running = False
         self.requestInterruption()
-        serial_obj = self._serial
+        with self._socket_lock():
+            serial_obj = self._serial
         if serial_obj is not None:
             try:
                 serial_obj.cancel_read()
             except Exception:
                 pass
-        self.wait(3000)
+        self.finished.connect(self.deleteLater)
+        finished = self.wait(3000)
+        if finished:
+            self.deleteLater()
+        return finished
 
     def run(self) -> None:
         try:
-            self._serial = serial.Serial(
+            serial_obj = serial.Serial(
                 port=self.port,
                 baudrate=self.baudrate,
                 bytesize=_BYTESIZE.get(self.bytesize, serial.EIGHTBITS),
@@ -99,11 +116,10 @@ class SerialTransport(BaseTransport):
             self.error_occurred.emit(f"打开 {self.port} 失败：{exc}")
             return
 
+        with self._socket_lock():
+            self._serial = serial_obj
         self.connected.emit()
         while self._running and not self.isInterruptionRequested():
-            serial_obj = self._serial
-            if serial_obj is None or not serial_obj.is_open:
-                break
             try:
                 waiting = serial_obj.in_waiting
             except Exception as exc:
@@ -112,22 +128,24 @@ class SerialTransport(BaseTransport):
                 break
             if waiting:
                 try:
-                    chunk = serial_obj.read(min(waiting, _READ_BATCH))
+                    with self._socket_lock():
+                        chunk = serial_obj.read(min(waiting, _READ_BATCH))
                 except Exception as exc:
                     if self._running:
                         self.error_occurred.emit(str(exc))
                     break
                 if chunk:
                     self.bytes_received += len(chunk)
-                    self.data_received.emit(time.time(), chunk)
+                    self._emit(chunk)
             else:
                 self.msleep(1)
 
-        serial_obj = self._serial
-        self._serial = None
-        if serial_obj is not None:
-            try:
-                serial_obj.close()
-            except Exception:
-                pass
+        self._flush_emit()
+        with self._socket_lock():
+            if self._serial is serial_obj:
+                self._serial = None
+        try:
+            serial_obj.close()
+        except Exception:
+            pass
         self.disconnected.emit()

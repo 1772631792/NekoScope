@@ -1,9 +1,10 @@
 """启动入口：python main.py"""
 
+import logging
 import os
 import sys
-import time
 import traceback
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from types import TracebackType
 
@@ -16,22 +17,29 @@ from monitor.theme import Theme
 
 
 def _install_crash_log() -> None:
-    """未捕获异常写入本地日志，避免现场崩溃后没有任何线索。"""
+    """未捕获异常写入轮转日志，避免现场崩溃后没有线索或日志无限增长。"""
+
+    logger = logging.getLogger("NekoScope.crash")
+    logger.setLevel(logging.ERROR)
+    if not logger.handlers:
+        try:
+            folder = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "NekoScope"
+            folder.mkdir(parents=True, exist_ok=True)
+            handler = RotatingFileHandler(
+                folder / "crash.log", maxBytes=1024 * 1024, backupCount=3, encoding="utf-8"
+            )
+            handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+            logger.addHandler(handler)
+        except OSError:
+            pass
 
     def hook(
         exc_type: type[BaseException],
         exc: BaseException,
         tb: TracebackType | None,
     ) -> None:
-        try:
-            folder = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "NekoScope"
-            folder.mkdir(parents=True, exist_ok=True)
-            with (folder / "crash.log").open("a", encoding="utf-8") as handle:
-                stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-                _ = handle.write(f"\n[{stamp}] {exc_type.__name__}: {exc}\n")
-                traceback.print_exception(exc_type, exc, tb, file=handle)
-        except OSError:
-            pass
+        text = "".join(traceback.format_exception(exc_type, exc, tb)).strip()
+        logger.error("%s: %s\n%s", exc_type.__name__, exc, text)
         sys.__excepthook__(exc_type, exc, tb)
 
     sys.excepthook = hook

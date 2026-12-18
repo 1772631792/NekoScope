@@ -115,6 +115,7 @@ class Frame:
     time_cache: str = ""
     search_cache: str = ""
     search_dynamic: str = ""
+    hex_cache: str = ""
 
     @property
     def is_error(self) -> bool:
@@ -158,7 +159,9 @@ class Frame:
 
     @property
     def hex_text(self) -> str:
-        return self.raw.hex(" ").upper()
+        if not self.hex_cache:
+            self.hex_cache = self.raw.hex(" ").upper()
+        return self.hex_cache
 
     @property
     def short_hex(self) -> str:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 from PySide6.QtGui import QFont
@@ -34,6 +35,7 @@ class Theme:
         cls.dark = bool(dark)
 
     @classmethod
+    @lru_cache(maxsize=128)
     def font(cls, size: int | None = None, bold: bool = False) -> QFont:
         font = QFont()
         font.setFamilies(cls.font_families)
@@ -45,6 +47,7 @@ class Theme:
         return font
 
     @classmethod
+    @lru_cache(maxsize=128)
     def mono(cls, size: int = 12, bold: bool = False) -> QFont:
         font = QFont()
         font.setFamilies(cls.mono_families)
@@ -350,7 +353,24 @@ _DARK_MAP = {
     "#a97016": "#e8a94e",
     "#8cbdd2": "#3c506b",
     "#26364a": "#202a3a",
+    "#364a61": "#c2d0e2",
+    "#1f67c7": "#7fb4ff",
 }
+
+
+def _assert_dark_map_complete() -> None:
+    """确保浅色 QSS 里的每个颜色都有深色映射，避免主题切换后文字不可读。"""
+
+    missing = {
+        color
+        for color in re.findall(r"#[0-9a-fA-F]{6}", LIGHT_QSS)
+        if color.lower() not in _DARK_MAP
+    }
+    if missing:
+        raise RuntimeError(f"深色主题缺少颜色映射：{sorted(missing)}")
+
+
+_assert_dark_map_complete()
 
 
 def _build_dark() -> str:

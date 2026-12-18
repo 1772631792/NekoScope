@@ -20,7 +20,8 @@ BATCH_INTERVAL_MS = 16
 IDLE_INTERVAL_MS = 20
 STATS_INTERVAL_MS = 400
 IDLE_GAP_S = 0.020
-MAX_BATCH = 4000
+# 单次同步送入 UI 的帧数上限。过大时 beginInsertRows + 代理重过滤会阻塞 GUI 数百毫秒。
+MAX_BATCH = 800
 
 
 class MonitorEngine(QObject):
@@ -43,8 +44,9 @@ class MonitorEngine(QObject):
         self._last_data_ts = 0.0
         self._last_ingest = 0.0
         self._total_bytes = 0
-        self._byte_events: deque[tuple[float, int]] = deque()
+        self._byte_events: deque[tuple[float, int]] = deque(maxlen=20000)
         self._flush_ms = 0.0
+        self._ingest_ms = 0.0
         self._aibus_addrs: set[int] = set()
         self._error_times: deque[float] = deque(maxlen=4)
         self._clock = QElapsedTimer()
@@ -70,6 +72,11 @@ class MonitorEngine(QObject):
 
     def set_baud(self, baudrate: int) -> None:
         self._bytes_per_sec = max(0.0, baudrate / 10.0)
+
+    def set_timeout_ms(self, timeout_ms: float) -> None:
+        """调整请求 / 响应超时阈值，保存设置后立即生效。"""
+
+        self.analyzer.timeout_ms = max(1.0, float(timeout_ms))
 
     def set_bytes_per_sec(self, value: float) -> None:
         self._bytes_per_sec = max(0.0, value)
@@ -111,15 +118,17 @@ class MonitorEngine(QObject):
     def feed(self, ts: float, data: bytes) -> None:
         if not data:
             return
+        started = time.monotonic()
         self._last_data_ts = ts
-        self._last_ingest = time.monotonic()
+        self._last_ingest = started
         self._total_bytes += len(data)
-        self._byte_events.append((self._last_ingest, len(data)))
+        self._byte_events.append((started, len(data)))
         raws = self.framer.feed(bytes(data))
         if raws:
             self._consume(raws, ts)
             if len(self._pending) >= MAX_BATCH:
                 self._flush_batch()
+        self._ingest_ms += (time.monotonic() - started) * 1000.0
 
     def flush(self) -> None:
         raws = self.framer.flush()
@@ -238,6 +247,9 @@ class MonitorEngine(QObject):
 
         if len(self._aibus_addrs) < 64:
             self._aibus_addrs.add(addr)
+        framer = getattr(self.framer, "_inner", None) or self.framer
+        if getattr(framer, "kind", "") == "aibus":
+            framer.hints = set(self._aibus_addrs)
 
     def _remember_updates(self, frames: list[Frame]) -> None:
         for frame in frames:
@@ -282,7 +294,9 @@ class MonitorEngine(QObject):
         metrics["buffered"] = self.framer.buffered()
         metrics["bytes_rate"] = self._byte_rate()
         metrics["total_bytes"] = self._total_bytes
-        metrics["ui_ms"] = round(self._flush_ms, 2)
+        # ui_ms 现在包含分帧/解码/分析 + emit 的总耗时，避免只量 emit 误导优化方向。
+        metrics["ui_ms"] = round(self._flush_ms + self._ingest_ms, 2)
+        self._ingest_ms = 0.0
         self.metrics_ready.emit(metrics)
         self.groups_ready.emit(self.analyzer.group_rows())
 
@@ -306,6 +320,7 @@ class MonitorEngine(QObject):
         self._byte_events.clear()
         self._total_bytes = 0
         self._flush_ms = 0.0
+        self._ingest_ms = 0.0
         self.framer.reset()
         self.analyzer.reset()
         self._aibus_addrs.clear()

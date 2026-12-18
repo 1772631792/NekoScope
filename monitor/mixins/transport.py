@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import Qt, QThread, QTimer
 
 from ..protocol import append_crc
-from ..serial_worker import SerialTransport, list_ports_sorted
+from ..serial_worker import PortScanner, SerialTransport
 from ..sim import SimSource
 from ..transport import TcpClientTransport
 
@@ -44,6 +44,14 @@ class TransportMixin:
             lambda _index: setattr(self, "_preferred_port", self.port_combo.currentText())
         )
 
+        self._port_scan_thread = QThread(self)
+        self._port_scanner = PortScanner()
+        self._port_scanner.moveToThread(self._port_scan_thread)
+        self._port_scanner.finished.connect(self._on_ports_scanned)
+        self._port_scan_thread.start()
+        self._port_scanning = False
+        self._known_ports: tuple[str, ...] = ()
+
         self.port_timer = QTimer(self)
         self.port_timer.setInterval(2000)
         self.port_timer.timeout.connect(self._auto_refresh_ports)
@@ -77,7 +85,7 @@ class TransportMixin:
         return {
             "serial": "串口列表每 2 秒自动刷新，插好 USB 后直接选端口；只监听不影响总线。",
             "tcp": "连接到 TCP 服务端，断线后自动重连。",
-            "sim": "模拟模式：按当前协议生成 Modbus / CompoWay/F / FINS / CAN 流量，可直接看频率。",
+            "sim": "模拟模式：按当前协议生成 Modbus RTU/TCP/ASCII / AIBus / CompoWay/F / FINS / CAN / 文本 / 原始字节流量。",
         }.get(key, "就绪")
 
     def _set_running(self, running: bool) -> None:
@@ -185,13 +193,9 @@ class TransportMixin:
         self._source = None
         if source is not None:
             try:
-                source.stop()
+                source.stop()  # 内部负责安全的 deleteLater（含超时兜底）
             except Exception:
-                pass
-            try:
                 source.deleteLater()
-            except Exception:
-                pass
         self.engine.detach_source()
         self._set_running(False)
         self.set_status("已停止监视")
@@ -305,7 +309,23 @@ class TransportMixin:
 
     # ---------------------------------------------------------- 串口列表
     def refresh_ports(self) -> None:
-        ports = list_ports_sorted()
+        """请求后台枚举；comports() 可能阻塞，绝不在 GUI 线程直接调用。"""
+
+        if self._port_scanning:
+            return
+        self._port_scanning = True
+        from PySide6.QtCore import QMetaObject
+
+        QMetaObject.invokeMethod(
+            self._port_scanner, "scan", Qt.ConnectionType.QueuedConnection
+        )
+
+    def _on_ports_scanned(self, ports: list) -> None:
+        self._port_scanning = False
+        devices = tuple(port.device for port in ports) if ports else ()
+        if devices == self._known_ports:
+            return  # 端口集合没变，不重建下拉框（避免打断用户操作）。
+        self._known_ports = devices
         current = self.port_combo.currentText()
         self.port_combo.blockSignals(True)
         self.port_combo.clear()
@@ -316,7 +336,7 @@ class TransportMixin:
                 f"{port.device} · {port.description or '未知设备'}",
                 Qt.ItemDataRole.ToolTipRole,
             )
-        available = [port.device for port in ports]
+        available = list(devices)
         if current in available:
             self.port_combo.setCurrentText(current)
         elif self._preferred_port in available:

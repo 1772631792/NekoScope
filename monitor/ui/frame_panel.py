@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QModelIndex, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QModelIndex, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -21,6 +21,9 @@ from PySide6.QtWidgets import (
 from ..icons import icon
 from ..table_model import COLUMN_SPECS, FrameFilterProxy, FrameTableModel
 from ..widgets import hbox, hint_label, section_label
+
+# 布局断点（面板宽度）
+COMPACT_PANEL_WIDTH = 770
 
 
 class FramePanel(QFrame):
@@ -251,7 +254,7 @@ class FramePanel(QFrame):
         self.only_errors.setChecked(False)
         self.only_marked.setChecked(True)
         self._apply_filter()
-        source_row = self.model._rows.get(target)
+        source_row = self.model.row_of(target)
         if source_row is None:
             return
         proxy_index = self.proxy.mapFromSource(self.model.index(source_row, 0))
@@ -376,7 +379,7 @@ class FramePanel(QFrame):
         self.empty.setGeometry(self.table.viewport().rect())
 
     def _update_compact(self) -> None:
-        compact = self.width() < 770
+        compact = self.width() < COMPACT_PANEL_WIDTH
         if compact == self._compact:
             return
         self._compact = compact

@@ -11,7 +11,7 @@
 <p align="center">
   <img alt="平台" src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square">
-  <img alt="版本" src="https://img.shields.io/badge/version-v0.3.6-00A9A5?style=flat-square">
+  <img alt="版本" src="https://img.shields.io/badge/version-v0.3.7-00A9A5?style=flat-square">
 </p>
 
 > 面向嵌入式联调、设备排障和协议学习：**自动分帧 + 请求/响应配对 + 周期与抖动统计 + 异常着色 + 人工标记 + CSV 闭环**。<br>
@@ -28,7 +28,7 @@
 | 你遇到的问题 | NekoScope 的做法 |
 | --- | --- |
 | 数据刷得太快，错过出错瞬间 | 一帧一行，暂停只冻结界面，后台继续接收，恢复后补齐缓冲帧 |
-| 不知道请求和响应谁对谁 | 自动配对，显示耗时；超过 600 ms 标红「超时」 |
+| 不知道请求和响应谁对谁 | 自动配对，显示耗时；超过设定阈值（默认 600 ms）标红「超时」 |
 | 怀疑轮询频率不准 | 按分组算周期、频率、抖动，异常帧不会把主频带偏 |
 | CRC / BCC / 异常响应藏在日志里 | 校验错、断帧、噪声、异常响应单独标色和计数 |
 | 现场问题回到工位说不清 | 右键标记 + 写备注，导出 CSV；导入后继续看标记 |
@@ -78,6 +78,8 @@
 | 周期 / 频率 | 按分组看次数、周期 ms、频率 Hz、抖动 ms、最近 ms、是否规律；单击看最近一帧，双击定位报文 |
 | 帧详情 | 看状态徽章、解析字段、备注、`offset / 十六进制 / ASCII` 转储；点「复制 HEX」带走原始字节 |
 | 状态栏 | 帧数、错误数、超时数、帧 / 秒、接收字节速率；无数据 5 秒后会提示排查方向 |
+
+请求 / 响应的超时阈值在 **设置 → 分析** 里调整，范围 50 ~ 60000 ms，默认 600 ms；保存后立即生效。设备响应慢就调大，排查快速轮询则调小。
 
 报文表列：`# / 时间 / 周期 / 方向 / 地址 / 功能 / 摘要 / 配对 / 状态`。标记帧在 `#` 列显示 `★`，整行高亮。
 
@@ -142,7 +144,7 @@
 | CAN / SLCAN | 标准 / 扩展 / 远程帧、CAN FD 帧结构、ID、DLC、数据、ASCII | 通过 SLCAN 文本适配器或 TCP 转 SLCAN 接入；按 CAN ID 统计频率 |
 | 文本行 / 原始字节 | 按行切帧或直接看十六进制 | 适合自定义协议先抓下来再说 |
 
-模拟模式会按所选协议生成对应流量：Modbus / CompoWay/F / FINS 约 5 Hz / 2 Hz / 1 Hz，CAN 约 50 / 10 / 5 / 1 Hz，并有异常响应、校验错和丢响应。
+模拟模式会按所选协议生成对应流量：Modbus RTU / TCP / ASCII、AIBus、CompoWay/F、FINS 约 5 Hz / 2 Hz / 1 Hz，CAN 约 50 / 10 / 5 / 1 Hz，文本行 / 原始字节按 5 Hz / 2 Hz；并有异常响应、校验错和丢响应。
 
 ---
 

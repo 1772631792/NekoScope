@@ -69,7 +69,7 @@ def _aibus_response_addr(data: bytes, hints: set[int] | None = None) -> int | No
                 return addr
         return None
     addr = (check - base) & 0xFFFF
-    return addr if addr <= 0xFF else None
+    return addr if addr <= 0x7F else None
 
 
 def lrc8(data: bytes) -> int:
@@ -190,8 +190,20 @@ def _preview(payload: bytes, limit: int = 8) -> str:
     return text + (" …" if len(payload) > limit else "")
 
 
+def _decode_text_bytes(payload: bytes) -> str:
+    """文本行解码：先 UTF-8，失败再试 GBK（国产仪表常见编码）。"""
+
+    try:
+        return payload.decode("utf-8")
+    except UnicodeDecodeError:
+        try:
+            return payload.decode("gbk")
+        except UnicodeDecodeError:
+            return payload.decode("utf-8", errors="replace")
+
+
 def _text_preview(payload: bytes, limit: int = 48) -> str:
-    text = payload.decode("utf-8", errors="replace")
+    text = _decode_text_bytes(payload)
     text = "".join(ch if ch.isprintable() else "·" for ch in text)
     return text[:limit] + ("…" if len(text) > limit else "")
 
@@ -258,7 +270,7 @@ def _decode_raw(raw: bytes) -> Decoded:
 
 def _decode_text(raw: bytes) -> Decoded:
     decoded = Decoded()
-    text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+    text = _decode_text_bytes(raw).rstrip("\r\n")
     shown = "".join(ch if ch.isprintable() else "·" for ch in text).strip()
     decoded.summary = shown[:120] if shown else f"{len(raw)} 字节"
     decoded.fields = [("文本", shown), ("长度", f"{len(raw)} 字节")]
@@ -800,7 +812,6 @@ def _parse_pdu(data: bytes, decoded: Decoded, oks: bool) -> Decoded:
         decoded.summary = "PDU 过短"
         return decoded
 
-    rest = data[2:]
     payload = b""
     role = "?"
     summary = ""
@@ -902,7 +913,7 @@ def _parse_pdu(data: bytes, decoded: Decoded, oks: bool) -> Decoded:
         rsp_len = 3 + data[2] if len(data) >= 3 else -1
         req_len = 11 + data[10] if len(data) >= 11 else -1
         as_request = req_len == len(data) and rsp_len != len(data)
-        if as_request or (req_len == len(data) and rsp_len != len(data)):
+        if as_request:
             role = "REQ"
             r_start = _be16(data, 2)
             r_qty = _be16(data, 4)
@@ -918,7 +929,7 @@ def _parse_pdu(data: bytes, decoded: Decoded, oks: bool) -> Decoded:
                 ("写数量", str(w_qty)),
                 ("写入数据", _preview(payload, 24) or "—"),
             ])
-        elif rsp_len == len(data) or len(data) >= 3:
+        elif len(data) >= 3:
             role = "RSP"
             count = data[2]
             payload = data[3:3 + count]
@@ -955,10 +966,14 @@ def rtu_candidates(buf: bytes | bytearray) -> list[int]:
     func = buf[1]
     if func & 0x80:
         return [5]
-    if func in (1, 2, 3, 4, 5, 6, 8):
+    # 只有真正带“字节计数”字段的功能码才生成变长候选。
+    # 5/6/8 的 buf[2] 是地址高位/寄存器高位，不能当字节数，否则会伪造超长候选吞掉后续帧。
+    if func in (1, 2, 3, 4):
         lengths = [8]
         if len(buf) >= 3:
             lengths.append(5 + buf[2])
+    elif func in (5, 6, 8):
+        lengths = [8]
     elif func in (15, 16):
         lengths = [8]
         if len(buf) >= 7:
@@ -1025,12 +1040,13 @@ class ModbusRtuFramer(BaseFramer):
             has_longer = any(length > len(self.buf) for length in candidates)
             if valid:
                 length = min(valid)
-            elif has_longer and not final:
+            elif has_longer and not final and len(self.buf) <= 300:
                 break
-            elif len(self.buf) > 8:
-                # 校验失败但长度字段可信：按较长候选切，保留整帧让用户看到 CRC 错
-                length = max(full)
+            elif len(self.buf) > 300:
+                # 缓冲已超上限，不再等待更长的候选：按最小候选切，避免无限等待/吞帧。
+                length = min(full)
             else:
+                # CRC 全错时按最小候选切，而不是最长——防止伪造字节数把后续好帧吞掉。
                 length = min(full)
             out.append(bytes(self.buf[:length]))
             del self.buf[:length]
@@ -1139,6 +1155,10 @@ class AibusFramer(BaseFramer):
 
     kind = "aibus"
 
+    def __init__(self) -> None:
+        super().__init__()
+        self.hints: set[int] | None = None
+
     def _parse(self, final: bool) -> list[bytes]:
         out: list[bytes] = []
         while True:
@@ -1146,7 +1166,7 @@ class AibusFramer(BaseFramer):
                 out.append(bytes(self.buf[:8]))
                 del self.buf[:8]
                 continue
-            if len(self.buf) >= 10 and _aibus_response_addr(self.buf) is not None:
+            if len(self.buf) >= 10 and _aibus_response_addr(self.buf, self.hints) is not None:
                 out.append(bytes(self.buf[:10]))
                 del self.buf[:10]
                 continue
@@ -1185,7 +1205,7 @@ class AibusFramer(BaseFramer):
             if _aibus_request_ok(buf[offset:offset + 8]):
                 return offset
             if offset + 10 <= len(buf):
-                addr = _aibus_response_addr(buf[offset:offset + 10])
+                addr = _aibus_response_addr(buf[offset:offset + 10], self.hints)
                 if addr is not None and addr <= 0x7F:
                     return offset
         return 0
@@ -1288,11 +1308,21 @@ class CanFramer(BaseFramer):
 
 
 class AutoFramer(BaseFramer):
-    """首包嗅探：FINS → CompoWay/F → 冒号 ASCII → RTU → MBAP。"""
+    """首包嗅探：FINS → CompoWay/F → 冒号 ASCII → RTU → MBAP。
+
+    首包常是半帧，过早锁定会让整条流被当成默认 RTU。这里做两点加固：
+    1. 数据不足最小判定长度时先等待；
+    2. 选定后若连续若干字节没有产出合法帧，回退到未消费字节重新嗅探。
+    """
+
+    MIN_SNIFF_BYTES = 4
+    RESNIFF_AFTER_BYTES = 512
 
     def __init__(self) -> None:
         super().__init__()
         self._inner: BaseFramer | None = None
+        self._since_valid = 0
+        self._candidates_tried: set[str] = set()
 
     @property
     def kind(self) -> str:  # type: ignore[override]
@@ -1301,11 +1331,61 @@ class AutoFramer(BaseFramer):
     def feed(self, data: bytes) -> list[bytes]:
         if self._inner is None:
             self.buf.extend(data)
+            if len(self.buf) < self.MIN_SNIFF_BYTES:
+                return []
             payload = bytes(self.buf)
             self.buf.clear()
             self._inner = self._choose(payload)
+            self._since_valid = 0
+            self._candidates_tried.add(self._inner.kind)
             return self._inner.feed(payload)
-        return self._inner.feed(data)
+        self._since_valid += len(data)
+        frames = self._inner.feed(data)
+        if any(self._frame_looks_valid(frame) for frame in frames):
+            self._since_valid = 0
+            self._candidates_tried.clear()
+        elif (self._since_valid >= self.RESNIFF_AFTER_BYTES
+              and self._inner.buffered() == 0):
+            self._resniff()
+        return frames
+
+    @staticmethod
+    def _frame_looks_valid(frame: bytes) -> bool:
+        if len(frame) >= 5 and frame[:4] == b"FINS":
+            return True
+        if frame.startswith(b":"):
+            return True
+        if len(frame) >= 5 and frame[0:1] in (b"t", b"T", b"r", b"R", b"d", b"D"):
+            return True
+        return crc_ok(frame) or (len(frame) >= 6 and frame[2:4] == b"\x00\x00")
+
+    def _resniff(self) -> None:
+        """当前解析方式迟迟无合法帧时，用剩余字节尝试下一种候选。"""
+
+        remaining = bytes(self._inner.buf)
+        self._inner = None
+        self._since_valid = 0
+        if not remaining:
+            return
+        # 按优先级尝试尚未试过的候选；全试过则回到默认 RTU 并清空尝试记录。
+        choices = [
+            ("ascii", ModbusAsciiFramer),
+            ("compoway", CompowayFFramer),
+            ("fins", FinsFramer),
+            ("can", CanFramer),
+            ("mbap", ModbusTcpFramer),
+            ("rtu", ModbusRtuFramer),
+        ]
+        for kind, cls in choices:
+            if kind in self._candidates_tried:
+                continue
+            self._inner = cls()
+            self._candidates_tried.add(kind)
+            self._inner.feed(remaining)
+            return
+        self._candidates_tried.clear()
+        self._inner = ModbusRtuFramer()
+        self._inner.feed(remaining)
 
     def flush(self) -> list[bytes]:
         if self._inner is None:
@@ -1322,6 +1402,8 @@ class AutoFramer(BaseFramer):
         if self._inner is not None:
             self._inner.reset()
         self._inner = None
+        self._since_valid = 0
+        self._candidates_tried.clear()
 
     @staticmethod
     def _choose(data: bytes) -> BaseFramer:

@@ -169,6 +169,11 @@ class FrameTableModel(QAbstractTableModel):
             return self.frames[row]
         return None
 
+    def row_of(self, frame_index: int) -> int | None:
+        """按帧序号查行号（公开接口，避免外部访问私有 _rows）。"""
+
+        return self._rows.get(frame_index)
+
     def _trim_before_insert(self, incoming: int) -> None:
         if not self.trim_enabled:
             return
@@ -181,7 +186,8 @@ class FrameTableModel(QAbstractTableModel):
         self.beginRemoveRows(QModelIndex(), 0, remove - 1)
         self.marked_count -= sum(frame.marked for frame in self.frames[:remove])
         del self.frames[:remove]
-        self._rows = {frame.index: row for row, frame in enumerate(self.frames)}
+        # 只平移剩余行的下标，避免 enumerate 全量重建字典。
+        self._rows = {index: row - remove for index, row in self._rows.items() if row >= remove}
         self.endRemoveRows()
 
     # ---------------------------------------------------------- 显示文本

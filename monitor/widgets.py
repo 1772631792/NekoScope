@@ -12,8 +12,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .theme import Theme
-
 
 def vbox(margins=(0, 0, 0, 0), spacing=8) -> QVBoxLayout:
     layout = QVBoxLayout()
@@ -101,24 +99,6 @@ class Chip(QLabel):
             self.setProperty("tone", tone)
             self.style().unpolish(self)
             self.style().polish(self)
-
-
-class StatChip(QWidget):
-    """标题 + 数值的小统计块（用于周期面板顶部）。"""
-
-    def __init__(self, title: str, value: str = "—", parent: QWidget | None = None):
-        super().__init__(parent)
-        layout = vbox((0, 0, 0, 0), 2)
-        self.caption = hint_label(title)
-        self.value = QLabel(value)
-        self.value.setObjectName("mono")
-        self.value.setStyleSheet("font-size:17px;font-weight:700;color:#0a8f7f;")
-        layout.addWidget(self.caption)
-        layout.addWidget(self.value)
-        self.setLayout(layout)
-
-    def set_value(self, text: str) -> None:
-        self.value.setText(text)
 
 
 class Sep(QFrame):

@@ -49,6 +49,26 @@ def _exception(addr: int, code: int) -> bytes:
     return append_crc(bytes([addr, 0x83, code]))
 
 
+def _modbus_tcp_request(tid: int, unit: int, func: int, payload: bytes) -> bytes:
+    """MBAP: 事务号 + 协议号(0) + 长度(从 unit 起) + unit + PDU。"""
+
+    pdu = bytes([unit, func]) + payload
+    return tid.to_bytes(2, "big") + b"\x00\x00" + len(pdu).to_bytes(2, "big") + pdu
+
+
+def _modbus_ascii(rtu: bytes) -> bytes:
+    body = rtu.hex().upper().encode("ascii")
+    lrc = (-sum(rtu)) & 0xFF
+    return b":" + body + f"{lrc:02X}".encode() + b"\r\n"
+
+
+def _aibus_request(addr: int, param: int, value: int = 0, write: bool = False) -> bytes:
+    cmd = 0x43 if write else 0x52
+    check = (param * 256 + cmd + addr + (value if write else 0)) & 0xFFFF
+    return bytes([addr, addr, cmd, param & 0xFF, value & 0xFF,
+                  (value >> 8) & 0xFF, check & 0xFF, check >> 8])
+
+
 def _compoway(text: str) -> bytes:
     body = text.encode("ascii")
     bcc = compoway_bcc(body + b"\x03")
@@ -125,10 +145,61 @@ class SimSource(BaseTransport):
             self._run_fins(base_mono, base_wall)
         elif self.protocol == "can":
             self._run_can(base_mono, base_wall)
+        elif self.protocol in ("modbus_tcp", "modbus_ascii", "aibus", "text", "raw"):
+            self._run_generic(base_mono, base_wall)
         else:
-            self._run_modbus(base_mono, base_wall)
+            self._run_modbus(base_mono, base_wall)  # auto / modbus_rtu
 
         self.disconnected.emit()
+
+    def _run_generic(self, base_mono: float, base_wall: float) -> None:
+        """按所选协议生成对应帧：MBAP / ASCII / AIBus / 文本行 / 原始字节。"""
+
+        proto = self.protocol
+
+        def encode(addr: int, func: int, start: int, qty: int, response: bool) -> bytes:
+            if proto == "modbus_tcp":
+                self._sid = (self._sid + 1) & 0xFFFF
+                tid = self._sid
+                if response:
+                    pdu = bytes([func, qty * 2]) + bytes(qty * 2)
+                else:
+                    pdu = bytes([func]) + start.to_bytes(2, "big") + qty.to_bytes(2, "big")
+                return _modbus_tcp_request(tid, addr, func, pdu[1:])
+            if proto == "modbus_ascii":
+                body = bytes([addr, func]) + (
+                    bytes([qty * 2]) + bytes(qty * 2) if response
+                    else start.to_bytes(2, "big") + qty.to_bytes(2, "big")
+                )
+                return _modbus_ascii(body)
+            if proto == "aibus":
+                return _aibus_request(addr, start, 0, write=False)
+            if proto == "text":
+                text = f"PV={200 + addr * 10}" if response else f"RD {addr:02X} {start:04X}"
+                return text.encode("ascii") + b"\r\n"
+            return bytes([addr, func, start & 0xFF, qty & 0xFF])
+
+        polls = [
+            _Poll(0x01, 0x03, 0x0000, 4, 0.200, 0.020, "read"),
+            _Poll(0x02, 0x03, 0x0010, 2, 0.500, 0.120, "read"),
+        ]
+        next_due = {index: base_mono + poll.offset for index, poll in enumerate(polls)}
+
+        def wall(mono: float) -> float:
+            return base_wall + mono - base_mono
+
+        while self._running and not self.isInterruptionRequested():
+            now = time.monotonic()
+            for index, poll in enumerate(polls):
+                if now < next_due[index]:
+                    continue
+                due = next_due[index]
+                next_due[index] = due + poll.period
+                poll.count += 1
+                self.data_received.emit(wall(due), encode(poll.addr, poll.func, poll.start, poll.qty, False))
+                if poll.count % 13 != 0:  # 偶尔丢响应，演示超时
+                    self.data_received.emit(wall(due + 0.012), encode(poll.addr, poll.func, poll.start, poll.qty, True))
+            self.msleep(1)
 
     # ---------------------------------------------------------- Modbus
     def _run_modbus(self, base_mono: float, base_wall: float) -> None:

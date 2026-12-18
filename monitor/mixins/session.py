@@ -8,9 +8,20 @@ from pathlib import Path
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
-from ..csv_io import export_csv, load_csv
 from ..analysis import group_rows_from_frames
-from ..settings import app_settings
+from ..csv_io import export_csv, load_csv
+from ..settings import (
+    HEX_FONT_DEFAULT,
+    HEX_FONT_MAX,
+    HEX_FONT_MIN,
+    TABLE_FONT_DEFAULT,
+    TABLE_FONT_MAX,
+    TABLE_FONT_MIN,
+    TIMEOUT_DEFAULT_MS,
+    TIMEOUT_MAX_MS,
+    TIMEOUT_MIN_MS,
+    app_settings,
+)
 from ..shortcuts import DEFAULT_SHORTCUTS
 
 
@@ -109,7 +120,15 @@ class SessionMixin:
                 settings.value("hex_mode", False, type=bool)
             )
             self._load_transport_prefs(settings)
-            self._table_font_size = max(12, min(18, settings.value("table_font_size", 14, type=int)))
+            self._timeout_ms = max(
+                TIMEOUT_MIN_MS,
+                min(TIMEOUT_MAX_MS, settings.value("timeout_ms", TIMEOUT_DEFAULT_MS, type=int)),
+            )
+            self.engine.set_timeout_ms(self._timeout_ms)
+            self._table_font_size = max(
+                TABLE_FONT_MIN,
+                min(TABLE_FONT_MAX, settings.value("table_font_size", TABLE_FONT_DEFAULT, type=int)),
+            )
             self.frame_panel.set_table_font_size(self._table_font_size)
 
             for key, splitter in (
@@ -143,7 +162,8 @@ class SessionMixin:
         )
 
         self._hex_font_size = max(
-            12, min(22, settings.value("hex_font_size", 14, type=int))
+            HEX_FONT_MIN,
+            min(HEX_FONT_MAX, settings.value("hex_font_size", HEX_FONT_DEFAULT, type=int)),
         )
         self.detail_panel.set_hex_font_size(self._hex_font_size)
 
@@ -167,6 +187,7 @@ class SessionMixin:
         self.settings.setValue("serial_parity", self._serial_parity)
         self.settings.setValue("serial_stopbits", f"{self._serial_stopbits:g}")
         self.settings.setValue("serial_flow", self._serial_flow)
+        self.settings.setValue("timeout_ms", self._timeout_ms)
         self.settings.setValue("hex_font_size", self._hex_font_size)
         self.settings.setValue("table_font_size", self._table_font_size)
         for key, sequence in self._shortcut_keys.items():

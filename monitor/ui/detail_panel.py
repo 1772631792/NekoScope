@@ -8,7 +8,6 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
     QHeaderView,
-    QLabel,
     QPlainTextEdit,
     QPushButton,
     QSplitter,
@@ -19,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from ..icons import icon
 from ..model import Frame, fmt_ms, hexdump
+from ..settings import HEX_FONT_MAX, HEX_FONT_MIN
 from ..theme import Theme
 from ..widgets import Chip, hbox, hint_label, section_label
 
@@ -91,7 +91,7 @@ class DetailPanel(QFrame):
     def set_hex_font_size(self, size: int) -> None:
         """原始 HEX 转储字号；设置里调整后立即生效。"""
 
-        self.hex_font_size = max(10, min(24, int(size)))
+        self.hex_font_size = max(HEX_FONT_MIN, min(HEX_FONT_MAX, int(size)))
         self.hex.setStyleSheet(f"font-size: {self.hex_font_size}px;")
 
     # ---------------------------------------------------------- 对外
@@ -146,6 +146,14 @@ class DetailPanel(QFrame):
 
         self.hex.setPlainText(hexdump(frame.raw))
         self.copy_btn.setEnabled(True)
+
+    def refresh_theme_colors(self) -> None:
+        """主题切换后重刷字段名颜色（这些颜色是写进 item 的，不随 QSS 变）。"""
+
+        for row in range(self.fields.rowCount()):
+            item = self.fields.item(row, 0)
+            if item is not None:
+                item.setForeground(QColor(Theme.status_color("OK")))
 
     # ---------------------------------------------------------- 内部
     def _copy_hex(self) -> None:

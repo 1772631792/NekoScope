@@ -8,3 +8,8 @@ build_fast/
 dist/
 *.spec
 .venv/
+*.log
+crash.log
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/

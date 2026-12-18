@@ -1,4 +1,4 @@
-"""设置对话框：串口帧参数、原始 HEX 字号与快捷键。"""
+"""设置对话框：串口帧参数、超时阈值、字号与快捷键。"""
 
 from __future__ import annotations
 
@@ -11,11 +11,17 @@ from PySide6.QtWidgets import (
     QKeySequenceEdit,
     QMessageBox,
     QPlainTextEdit,
+    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from ..settings import (
+    TIMEOUT_DEFAULT_MS,
+    TIMEOUT_MAX_MS,
+    TIMEOUT_MIN_MS,
+)
 from ..shortcuts import DEFAULT_SHORTCUTS, SHORTCUT_ACTIONS
 from ..widgets import field_label, hint_label, section_label
 
@@ -28,7 +34,15 @@ _SPACE_TEXT = "Space"  # QKeySequence PortableText 里的空格键写法
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, serial: dict, hex_font_size: int, table_font_size: int, shortcuts: dict, parent=None):
+    def __init__(
+        self,
+        serial: dict,
+        hex_font_size: int,
+        table_font_size: int,
+        shortcuts: dict,
+        timeout_ms: int = TIMEOUT_DEFAULT_MS,
+        parent=None,
+    ):
         super().__init__(parent)
         self.setWindowTitle("设置")
         self.setMinimumWidth(560)
@@ -39,11 +53,12 @@ class SettingsDialog(QDialog):
         root.setSpacing(12)
         root.addWidget(section_label("设置"))
         root.addWidget(hint_label(
-            "串口帧参数在下次“开始监视”时生效；快捷键与 HEX 字号保存后立即生效。"
+            "串口帧参数在下次“开始监视”时生效；超时阈值、快捷键与字号保存后立即生效。"
         ))
 
         tabs = QTabWidget()
         tabs.addTab(self._build_serial(serial), "串口")
+        tabs.addTab(self._build_analysis(timeout_ms), "分析")
         tabs.addTab(self._build_display(hex_font_size, table_font_size), "界面")
         tabs.addTab(self._build_shortcuts(shortcuts), "快捷键")
         root.addWidget(tabs, 1)
@@ -111,6 +126,29 @@ class SettingsDialog(QDialog):
         ))
         return page
 
+    # ---------------------------------------------------------- 分析
+    def _build_analysis(self, timeout_ms: int) -> QWidget:
+        page = QWidget()
+        form = QFormLayout(page)
+        form.setContentsMargins(18, 18, 18, 18)
+        form.setSpacing(12)
+
+        self.timeout_ms = QSpinBox()
+        self.timeout_ms.setRange(TIMEOUT_MIN_MS, TIMEOUT_MAX_MS)
+        self.timeout_ms.setSingleStep(50)
+        self.timeout_ms.setSuffix(" ms")
+        self.timeout_ms.setFixedWidth(160)
+        self.timeout_ms.setValue(
+            max(TIMEOUT_MIN_MS, min(TIMEOUT_MAX_MS, int(timeout_ms)))
+        )
+        self.timeout_ms.setToolTip("请求发出后多久没有收到响应就标记为超时")
+        form.addRow(field_label("请求响应超时"), self.timeout_ms)
+        form.addRow(hint_label(
+            "默认 600 ms。设备响应较慢可调大，排查快速轮询可调小；保存后立即生效，\n"
+            "已标记为超时的帧不会回溯修改，重新开始时按新阈值判定。"
+        ))
+        return page
+
     # ---------------------------------------------------------- 界面
     def _build_display(self, hex_font_size: int, table_font_size: int) -> QWidget:
         page = QWidget()
@@ -120,16 +158,23 @@ class SettingsDialog(QDialog):
 
         form = QFormLayout()
         form.setSpacing(12)
+        from ..settings import (
+            HEX_FONT_MAX,
+            HEX_FONT_MIN,
+            TABLE_FONT_MAX,
+            TABLE_FONT_MIN,
+        )
+
         self.hex_size = QComboBox()
-        for size in range(12, 23):
+        for size in range(HEX_FONT_MIN, HEX_FONT_MAX + 1):
             self.hex_size.addItem(f"{size} px", size)
-        _select(self.hex_size, max(12, min(22, int(hex_font_size))))
+        _select(self.hex_size, max(HEX_FONT_MIN, min(HEX_FONT_MAX, int(hex_font_size))))
         self.hex_size.setFixedWidth(110)
         form.addRow(field_label("原始 HEX 字号"), self.hex_size)
         self.table_size = QComboBox()
-        for size in range(12, 19):
+        for size in range(TABLE_FONT_MIN, TABLE_FONT_MAX + 1):
             self.table_size.addItem(f"{size} px", size)
-        _select(self.table_size, max(12, min(18, int(table_font_size))))
+        _select(self.table_size, max(TABLE_FONT_MIN, min(TABLE_FONT_MAX, int(table_font_size))))
         self.table_size.setFixedWidth(110)
         form.addRow(field_label("报文表字号"), self.table_size)
         layout.addLayout(form)
@@ -181,6 +226,7 @@ class SettingsDialog(QDialog):
         _select(self.parity, "None")
         _select(self.stopbits, 1.0)
         _select(self.flow, "None")
+        self.timeout_ms.setValue(TIMEOUT_DEFAULT_MS)
         _select(self.hex_size, 14)
         _select(self.table_size, 14)
         for key, edit in self.shortcut_edits.items():
@@ -219,6 +265,7 @@ class SettingsDialog(QDialog):
                 "stopbits": float(self.stopbits.currentData()),
                 "flow": str(self.flow.currentData()),
             },
+            "timeout_ms": int(self.timeout_ms.value()),
             "hex_font_size": int(self.hex_size.currentData()),
             "table_font_size": int(self.table_size.currentData()),
             "shortcuts": {

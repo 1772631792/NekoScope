@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer, Qt
-from PySide6.QtGui import QIntValidator, QKeySequence, QShortcut
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
-    QAbstractSpinBox,
     QApplication,
     QComboBox,
     QDialog,
@@ -14,25 +13,29 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
-    QPlainTextEdit,
     QPushButton,
     QSizePolicy,
     QSpinBox,
     QSplitter,
     QStackedWidget,
-    QTextEdit,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from .engine import MonitorEngine
-from .settings import app_settings
 from .icons import app_icon, icon
 from .mixins.frames import FramesMixin
 from .mixins.session import SessionMixin
 from .mixins.transport import TransportMixin
 from .protocol import FRAMERS
+from .settings import (
+    HEX_FONT_DEFAULT,
+    TABLE_FONT_DEFAULT,
+    TIMEOUT_DEFAULT_MS,
+    app_settings,
+)
+from .shortcut_manager import ShortcutManager
 from .shortcuts import DEFAULT_SHORTCUTS
 from .theme import Theme, style_sheet
 from .ui.detail_panel import DetailPanel
@@ -41,6 +44,10 @@ from .ui.period_panel import PeriodPanel
 from .widgets import Chip, StatusPill, field_label, hint_label, muted_label
 
 BAUDS = ["9600", "19200", "38400", "57600", "115200", "230400", "460800", "921600"]
+
+# 布局断点（窗口宽度）
+COMPACT_CHROME_WIDTH = 1280
+NARROW_STATUS_WIDTH = 1240
 
 PROTOCOL_SHORT = {
     "auto": "自动识别",
@@ -74,27 +81,6 @@ SOURCE_TIPS = {
     "sim": "模拟模式",
 }
 
-SPACE = QKeySequence(Qt.Key.Key_Space)
-
-
-def _pause_uses_space(sequence: str) -> bool:
-    """暂停快捷键留空或就是空格时，无需再额外绑定空格。"""
-    if not sequence:
-        return True
-    return QKeySequence(sequence) == SPACE
-
-
-def _wants_space(widget: QWidget | None) -> bool:
-    """焦点在可输入控件里时，空格应作为字符输入，不能触发暂停。"""
-    while widget is not None:
-        if isinstance(widget, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
-            return True
-        if isinstance(widget, QComboBox) and widget.isEditable():
-            return True
-        widget = widget.parentWidget()
-    return False
-
-
 class MainWindow(QMainWindow, FramesMixin, SessionMixin, TransportMixin):
     def __init__(self) -> None:
         super().__init__()
@@ -105,13 +91,13 @@ class MainWindow(QMainWindow, FramesMixin, SessionMixin, TransportMixin):
         self.resize(1420, 880)
 
         self._shortcut_keys = dict(DEFAULT_SHORTCUTS)
-        self._shortcuts: dict[str, QShortcut] = {}
         self._serial_bytesize = 8
         self._serial_parity = "None"
         self._serial_stopbits = 1.0
         self._serial_flow = "None"
-        self._hex_font_size = 14
-        self._table_font_size = 14
+        self._hex_font_size = HEX_FONT_DEFAULT
+        self._table_font_size = TABLE_FONT_DEFAULT
+        self._timeout_ms = TIMEOUT_DEFAULT_MS
 
         # 先套用样式再建控件：避免 Fusion 首次布局下拉框时的长时间初始化。
         self.settings = app_settings()
@@ -137,8 +123,9 @@ class MainWindow(QMainWindow, FramesMixin, SessionMixin, TransportMixin):
         else:
             self._center_on_screen()
 
-        self._install_shortcuts()
-        self._install_space_pause()
+        self._shortcut_manager = ShortcutManager(self, self._shortcut_slot_map())
+        self._shortcut_manager.install_space_pause()
+        self._shortcut_manager.apply(self._shortcut_keys)
         self.set_status(self._source_hint(self.source_combo.currentIndex()))
 
     # ---------------------------------------------------------- 布局
@@ -345,7 +332,7 @@ class MainWindow(QMainWindow, FramesMixin, SessionMixin, TransportMixin):
         sim.setSpacing(8)
         sim_hint = hint_label("5Hz / 2Hz / 1Hz + 异常")
         sim_hint.setWordWrap(False)
-        sim_hint.setToolTip("按所选协议生成 Modbus / CompoWay/F / FINS / CAN 流量；周期性注入异常、校验错和丢响应")
+        sim_hint.setToolTip("按所选协议生成 Modbus RTU/TCP/ASCII / AIBus / CompoWay/F / FINS / CAN / 文本 / 原始字节流量；周期性注入异常、校验错和丢响应")
         sim.addWidget(sim_hint)
         sim.addStretch(1)
         self.param_stack.addWidget(sim_page)
@@ -395,6 +382,8 @@ class MainWindow(QMainWindow, FramesMixin, SessionMixin, TransportMixin):
                        self.chip_timeouts, self.chip_rate, self.chip_bytes, self.connect_btn):
             widget.style().unpolish(widget)
             widget.style().polish(widget)
+        self.period_panel.refresh_theme_colors()
+        self.detail_panel.refresh_theme_colors()
         self.frame_panel.table.viewport().update()
         self.period_panel.table.viewport().update()
         self.detail_panel.fields.viewport().update()
@@ -417,7 +406,7 @@ class MainWindow(QMainWindow, FramesMixin, SessionMixin, TransportMixin):
         combo = getattr(self, "source_combo", None)
         if hint is None or combo is None:
             return
-        compact = self.width() < 1280
+        compact = self.width() < COMPACT_CHROME_WIDTH
         running = bool(getattr(self, "_running", False))
         hint.setVisible(combo.currentData() == "serial" and not running and not compact)
         for widget in (
@@ -434,7 +423,7 @@ class MainWindow(QMainWindow, FramesMixin, SessionMixin, TransportMixin):
         self.connect_btn.setMinimumWidth(84 if compact else 100)
 
         # 状态栏：窄屏优先保留帧数 / 错误 / 超时 / 帧率，隐藏字节速率与分组提示
-        narrow = self.width() < 1240
+        narrow = self.width() < NARROW_STATUS_WIDTH
         self.status_hint.setVisible(not narrow)
         self.chip_bytes.setVisible(not narrow)
 
@@ -449,47 +438,7 @@ class MainWindow(QMainWindow, FramesMixin, SessionMixin, TransportMixin):
         self.move(area.x() + (area.width() - width) // 2,
                   area.y() + (area.height() - height) // 2)
 
-    def _install_shortcuts(self) -> None:
-        self._apply_shortcuts(self._shortcut_keys)
-
-    def _apply_shortcuts(self, mapping: dict) -> None:
-        for shortcut in self._shortcuts.values():
-            shortcut.setEnabled(False)
-            shortcut.deleteLater()
-        self._shortcuts.clear()
-        self._shortcut_keys = dict(mapping)
-        for key, sequence in self._shortcut_keys.items():
-            slot = self._shortcut_slot(key)
-            if slot is None or not sequence:
-                continue
-            keys = QKeySequence(sequence)
-            if keys.isEmpty():
-                continue
-            shortcut = QShortcut(keys, self)
-            shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
-            shortcut.activated.connect(slot)
-            self._shortcuts[key] = shortcut
-        self._sync_space_pause()
-
-    def _install_space_pause(self) -> None:
-        # 空格固定用于暂停 / 继续显示：数据照常接收，只冻结报文表刷新。
-        self._space_pause = QShortcut(SPACE, self)
-        self._space_pause.setContext(Qt.ShortcutContext.WindowShortcut)
-        self._space_pause.activated.connect(self.frame_panel.pause_btn.click)
-        app = QApplication.instance()
-        if app is not None:
-            app.focusChanged.connect(self._sync_space_pause)
-        self._sync_space_pause()
-
-    def _sync_space_pause(self, *_args) -> None:
-        # 输入框里空格要能正常打字，暂停快捷键设为空格时也不必重复绑定。
-        shortcut = getattr(self, "_space_pause", None)
-        if shortcut is None:
-            return
-        blocked = _pause_uses_space(self._shortcut_keys.get("pause", ""))
-        shortcut.setEnabled(not blocked and not _wants_space(QApplication.focusWidget()))
-
-    def _shortcut_slot(self, key: str):
+    def _shortcut_slot_map(self) -> dict:
         return {
             "start_stop": self._toggle_connection,
             "pause": self.frame_panel.pause_btn.click,
@@ -499,7 +448,11 @@ class MainWindow(QMainWindow, FramesMixin, SessionMixin, TransportMixin):
             "hex_view": self._toggle_hex_view,
             "theme": self._toggle_theme,
             "settings": self._open_settings,
-        }.get(key)
+        }
+
+    def _apply_shortcuts(self, mapping: dict) -> None:
+        self._shortcut_keys = dict(mapping)
+        self._shortcut_manager.apply(mapping)
 
     def _toggle_hex_view(self) -> None:
         mode = self.frame_panel.hex_mode
@@ -518,6 +471,7 @@ class MainWindow(QMainWindow, FramesMixin, SessionMixin, TransportMixin):
             hex_font_size=self._hex_font_size,
             table_font_size=self._table_font_size,
             shortcuts=self._shortcut_keys,
+            timeout_ms=self._timeout_ms,
             parent=self,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -534,6 +488,8 @@ class MainWindow(QMainWindow, FramesMixin, SessionMixin, TransportMixin):
         self._serial_parity = serial["parity"]
         self._serial_stopbits = serial["stopbits"]
         self._serial_flow = serial["flow"]
+        self._timeout_ms = values["timeout_ms"]
+        self.engine.set_timeout_ms(self._timeout_ms)
         self._hex_font_size = values["hex_font_size"]
         self._table_font_size = values["table_font_size"]
         self.detail_panel.set_hex_font_size(self._hex_font_size)
@@ -553,7 +509,11 @@ class MainWindow(QMainWindow, FramesMixin, SessionMixin, TransportMixin):
     def closeEvent(self, event) -> None:  # noqa: N802
         self._user_stopped = True
         self._reconnect_timer.stop()
+        self.port_timer.stop()
         self._save_settings()
         if self._source is not None:
             self._stop_source(manual=True)
+        if self._port_scan_thread.isRunning():
+            self._port_scan_thread.quit()
+            self._port_scan_thread.wait(1000)
         super().closeEvent(event)
